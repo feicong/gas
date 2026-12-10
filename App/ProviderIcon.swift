@@ -22,8 +22,14 @@ struct ProviderIcon: View {
         }
     }
 
-    /// The Claude template glyph carries more padding than the OpenAI one; scale it to match optically.
-    private var glyphScale: CGFloat { provider == .claude ? 1.3 : 1.0 }
+    /// Optical scale per template glyph so every provider logo reads at the same visual weight.
+    private var glyphScale: CGFloat {
+        switch provider {
+        case .claude: return 1.3
+        case .gemini: return 1.05
+        default: return 1.0
+        }
+    }
 
     private var tint: Color {
         provider == .claude ? Color(red: 0.85, green: 0.47, blue: 0.34) : .primary
@@ -33,6 +39,7 @@ struct ProviderIcon: View {
         switch provider {
         case .claude: return "ClaudeIcon"
         case .openai: return "OpenAIIcon"
+        case .gemini: return "GeminiIcon"
         case .xai: return nil
         }
     }

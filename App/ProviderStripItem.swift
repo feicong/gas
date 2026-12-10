@@ -120,14 +120,20 @@ struct ProviderStripItem: View {
     }
 
     /// The shorter fill goes in front so both layers stay visible, whichever window each one is.
+    /// Gemini's 5h window stays near 100% even when weekly is nearly empty, so only its binding fill is drawn on the compact strip.
     private var layers: (back: UsageLimit?, front: UsageLimit?) {
+        if snapshot.provider == .gemini {
+            return (nil, headline)
+        }
         let pair = [session, weekly].compactMap { $0 }
         let sorted = (pair.isEmpty ? [headline].compactMap { $0 } : pair)
             .sorted { mode.fraction(for: $0) > mode.fraction(for: $1) }
         return sorted.count > 1 ? (sorted[0], sorted[1]) : (nil, sorted.first)
     }
 
-    private var scoped: UsageLimit? { snapshot.scopedLimit }
+    private var scoped: UsageLimit? {
+        snapshot.provider == .gemini ? nil : snapshot.scopedLimit
+    }
 
     private var percentText: String {
         headline.map { "\(mode.percent(for: $0))%" } ?? "—"
@@ -135,26 +141,31 @@ struct ProviderStripItem: View {
 
     private var bar: some View {
         let (back, front) = layers
+        let width = weekly != nil ? Self.barSize.width + 6 : Self.barSize.width
         return ZStack(alignment: .bottom) {
-            Capsule().fill(.white.opacity(0.15))
-            if let back {
-                Capsule()
-                    .fill(LimitPalette.backLayerColor(for: back))
-                    .frame(height: Self.barSize.height * mode.fraction(for: back))
+            ZStack(alignment: .bottom) {
+                Capsule().fill(.white.opacity(0.15))
+                if let back {
+                    Capsule()
+                        .fill(LimitPalette.backLayerColor(for: back))
+                        .frame(height: Self.barSize.height * mode.fraction(for: back))
+                }
+                if let front {
+                    Capsule()
+                        .fill(LimitPalette.frontLayerColor(for: front))
+                        .frame(height: Self.barSize.height * mode.fraction(for: front))
+                }
+                if let weekly {
+                    Color.clear
+                        .frame(width: width, height: 10)
+                        .overlay(Rectangle().fill(.white).frame(height: 2))
+                        .contentShape(Rectangle())
+                        .help(usageHelp(weekly))
+                        .offset(y: -(Self.barSize.height * mode.fraction(for: weekly)) + 5)
+                }
             }
-            if let front {
-                Capsule()
-                    .fill(LimitPalette.frontLayerColor(for: front))
-                    .frame(height: Self.barSize.height * mode.fraction(for: front))
-            }
-            if let weekly {
-                Color.clear
-                    .frame(width: Self.barSize.width + 6, height: 10)
-                    .overlay(Rectangle().fill(.white).frame(height: 2))
-                    .contentShape(Rectangle())
-                    .help(usageHelp(weekly))
-                    .offset(y: -(Self.barSize.height * mode.fraction(for: weekly)) + 5)
-            }
+            .frame(width: width, height: Self.barSize.height)
+            .clipShape(Capsule())
             if let scoped {
                 Color.clear
                     .frame(width: 10, height: 10)
@@ -171,13 +182,17 @@ struct ProviderStripItem: View {
 
     private func singleBar(_ limit: UsageLimit?) -> some View {
         ZStack(alignment: .bottom) {
-            Capsule().fill(.white.opacity(0.15))
-                .frame(width: Self.separateBarWidth)
-            if let limit {
-                Capsule()
-                    .fill(LimitPalette.frontLayerColor(for: limit))
-                    .frame(width: Self.separateBarWidth, height: Self.separateBarHeight * mode.fraction(for: limit))
+            ZStack(alignment: .bottom) {
+                Capsule().fill(.white.opacity(0.15))
+                    .frame(width: Self.separateBarWidth)
+                if let limit {
+                    Capsule()
+                        .fill(LimitPalette.frontLayerColor(for: limit))
+                        .frame(width: Self.separateBarWidth, height: Self.separateBarHeight * mode.fraction(for: limit))
+                }
             }
+            .frame(width: Self.separateBarWidth, height: Self.separateBarHeight)
+            .clipShape(Capsule())
             if let scoped, let limit, limit.id == weekly?.id {
                 Color.clear
                     .frame(width: 10, height: 10)
@@ -225,7 +240,14 @@ struct ProviderStripItem: View {
     }
 
     private func barLetter(_ limit: UsageLimit?) -> some View {
-        Text(limit?.id == "session" ? "h" : limit?.id == "weekly_all" ? "w" : "")
+        let letter: String
+        switch limit?.id {
+        case "session": letter = "h"
+        case "weekly_all": letter = "w"
+        case let id? where id.hasPrefix("daily"): letter = "d"
+        default: letter = ""
+        }
+        return Text(letter)
             .font(.system(size: 9, weight: .medium))
             .foregroundStyle(.secondary)
             .frame(width: Self.separateBarWidth, height: Self.barSize.width)
