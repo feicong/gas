@@ -1,0 +1,139 @@
+name: CI & Latest Release (macOS arm64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26 and verify toolchain
+        run: |
+          uname -a
+          test "$(uname -m)" = "arm64"
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run UsageCore tests
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build and package macOS arm64 app
+        env:
+          GAS_POSTHOG_KEY: ${{ secrets.GAS_POSTHOG_KEY }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml | head -1)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          xcodegen generate
+          xcodebuild \
+            -project AgentUsage.xcodeproj \
+            -scheme AgentUsageApp \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath build-release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+          APP="build-release/Build/Products/Release/AgentUsageApp.app"
+          test -d "$APP"
+
+          rm -rf dist
+          mkdir -p dist/stage
+          ditto "$APP" dist/stage/gas.app
+
+          ARCH_INFO=$(lipo -info dist/stage/gas.app/Contents/MacOS/AgentUsageApp)
+          echo "$ARCH_INFO"
+          echo "$ARCH_INFO" | grep -q "arm64"
+
+          KEY="$(printf '%s' "${GAS_POSTHOG_KEY:-}" | tr -d '[:space:]')"
+          if [ -n "$KEY" ]; then
+            /usr/libexec/PlistBuddy -c "Add :GASAnalyticsKey string $KEY" dist/stage/gas.app/Contents/Info.plist
+          fi
+
+          codesign --force --deep --options runtime --sign - dist/stage/gas.app
+          codesign --verify --deep --strict dist/stage/gas.app
+
+          ditto -c -k --sequesterRsrc --keepParent dist/stage/gas.app dist/gas-macos-arm64.app.zip
+
+          DMG=$(scripts/make-dmg.sh dist/stage/gas.app)
+          mv "$DMG" dist/gas-macos-arm64.dmg
+
+          PKG=$(scripts/make-pkg.sh dist/stage/gas.app)
+          mv "$PKG" dist/gas-macos-arm64.pkg
+
+          rm -rf dist/stage
+
+          (
+            cd dist
+            shasum -a 256 gas-macos-arm64.app.zip > gas-macos-arm64.app.zip.sha256
+            shasum -a 256 gas-macos-arm64.dmg > gas-macos-arm64.dmg.sha256
+            shasum -a 256 gas-macos-arm64.pkg > gas-macos-arm64.pkg.sha256
+          )
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gas-macos-arm64
+          path: dist/gas-macos-arm64.*
+
+      - name: Publish latest Release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES=$(cat <<EOF
+          Automated macOS \`arm64\` (Apple Silicon) build from \`main\` (\`${SHORT_SHA}\`, version \`${VERSION}\`).
+
+          ### Assets
+          - \`gas-macos-arm64.app.zip\` — ad-hoc signed \`gas.app\` bundle
+          - \`gas-macos-arm64.dmg\` — drag-to-Applications disk image
+          - \`gas-macos-arm64.pkg\` — macOS installer package
+          - \`*.sha256\` — SHA-256 checksums
+
+          > Ad-hoc signed build. On first launch, allow it in **System Settings → Privacy & Security → Open Anyway**, or run \`xattr -dr com.apple.quarantine /Applications/gas.app\`.
+          EOF
+          )
+
+          git tag -f latest "${GITHUB_SHA}"
+          git push -f origin refs/tags/latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "Latest Build (macOS arm64)" \
+              --notes "$NOTES" \
+              --latest
+            gh release upload latest dist/gas-macos-arm64.* --clobber
+          else
+            gh release create latest dist/gas-macos-arm64.* \
+              --title "Latest Build (macOS arm64)" \
+              --notes "$NOTES" \
+              --latest
+          fi
